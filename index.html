@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            overflow: hidden;
+        }
+        #map {
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <script>
+        let map;
+        let markers = [];
+        let markerGroup;
+        
+        console.log("🗺️ Script carte démarré");
+        
+        function initMap() {
+            console.log("🗺️ Initialisation carte");
+            map = L.map('map').setView([46.603354, 1.888334], 6);
+            
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap',
+                maxZoom: 19
+            }).addTo(map);
+            
+            markerGroup = L.layerGroup().addTo(map);
+            
+            window.addEventListener('message', handleMessage);
+            
+            // Signaler que la carte est prête
+            window.parent.postMessage({ type: 'mapReady' }, '*');
+            console.log("🗺️ Carte prête, message envoyé");
+        }
+        
+        async function geocodeAddress(address) {
+            console.log("🔍 Geocoding:", address);
+            const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(address)}&limit=1`;
+            
+            const response = await fetch(url, {
+                headers: { 'User-Agent': 'FramerMapApp/1.0' }
+            });
+            
+            const data = await response.json();
+            console.log("🔍 Résultat geocoding:", data);
+            
+            if (data && data.length > 0) {
+                return {
+                    lat: parseFloat(data[0].lat),
+                    lng: parseFloat(data[0].lon)
+                };
+            }
+            throw new Error('Adresse non trouvée');
+        }
+        
+        function delay(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+        
+        async function addMarkers(etablissements) {
+            console.log("📍 Ajout de", etablissements.length, "markers");
+            console.log("📍 Établissements:", etablissements);
+            
+            markerGroup.clearLayers();
+            markers = [];
+            
+            const bounds = [];
+            let successCount = 0;
+            
+            for (let i = 0; i < etablissements.length; i++) {
+                const etab = etablissements[i];
+                console.log(`📍 Traitement ${i + 1}/${etablissements.length}:`, etab.nom, "-", etab.ville);
+                
+                // Vérifier que la ville n'est pas vide
+                if (!etab.ville || etab.ville === '') {
+                    console.log(`⚠️ Ville vide pour ${etab.nom}, skip`);
+                    continue;
+                }
+                
+                try {
+                    const adresse = etab.adresse 
+                        ? `${etab.adresse}, ${etab.ville}, France`
+                        : `${etab.ville}, France`;
+                    
+                    if (i > 0) await delay(1100);
+                    
+                    const coords = await geocodeAddress(adresse);
+                    console.log(`✅ Coords pour ${etab.nom}:`, coords);
+                    
+                    const marker = L.marker([coords.lat, coords.lng], {
+                        title: etab.nom
+                    });
+                    
+                    marker.bindPopup(`
+                        <div style="padding: 10px;">
+                            <h3 style="margin: 0 0 5px 0;">${etab.nom}</h3>
+                            <p style="margin: 0;">${etab.ville}</p>
+                        </div>
+                    `);
+                    
+                    marker.on('click', () => {
+                        window.parent.postMessage({
+                            type: 'markerClicked',
+                            etablissement: etab
+                        }, '*');
+                    });
+                    
+                    marker.addTo(markerGroup);
+                    markers.push({ marker, id: etab.id, coords });
+                    bounds.push([coords.lat, coords.lng]);
+                    successCount++;
+                    
+                } catch (error) {
+                    console.error(`❌ Erreur pour ${etab.nom}:`, error);
+                }
+            }
+            
+            if (bounds.length > 0) {
+                map.fitBounds(bounds, { padding: [50, 50] });
+            }
+            
+            console.log(`✅ ${successCount} pins ajoutés sur ${etablissements.length}`);
+            window.parent.postMessage({ 
+                type: 'markersLoaded',
+                count: successCount 
+            }, '*');
+        }
+        
+        function centerOnEtablissement(etablissementId) {
+            const markerData = markers.find(m => m.id === etablissementId);
+            if (markerData) {
+                map.setView([markerData.coords.lat, markerData.coords.lng], 15);
+                markerData.marker.openPopup();
+            }
+        }
+        
+        function handleMessage(event) {
+            console.log("📨 Message reçu dans iframe:", event.data);
+            const { type, data } = event.data;
+            
+            if (type === 'setMarkers') {
+                addMarkers(data);
+            } else if (type === 'centerOn') {
+                centerOnEtablissement(data.etablissementId);
+            }
+        }
+        
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initMap);
+        } else {
+            initMap();
+        }
+    </script>
+</body>
+</html>
